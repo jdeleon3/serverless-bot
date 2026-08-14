@@ -1,0 +1,13 @@
+# Copy to .dev.vars (gitignored) and fill in real values. Never commit .dev.vars.
+
+# From @BotFather after /newbot. Treat as a password.
+TELEGRAM_BOT_TOKEN=123456789:AAExampleTokenFromBotFather
+
+# App-level secret you generate yourself (e.g. `openssl rand -hex 32`), NOT the
+# BotFather token. Passed to Telegram via setWebhook's secret_token param and
+# checked against the X-Telegram-Bot-Api-Secret-Token header on every request.
+TELEGRAM_WEBHOOK_SECRET=generate-with-openssl-rand-hex-32
+
+# Comma-separated numeric Telegram user IDs (not usernames, not chat IDs).
+# Verify each ID with a trusted ID-inspection method before entering it here.
+ADMIN_TELEGRAM_IDS=111111111,222222222
