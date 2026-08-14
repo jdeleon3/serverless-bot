@@ -1,0 +1,15 @@
+# Copy to .dev.vars (gitignored) and fill in real values. Never commit .dev.vars.
+
+# Caller-facing key you generate yourself (e.g. `openssl rand -hex 32`) and
+# hand out to whoever is allowed to call this proxy. Comma-separate multiple
+# keys to rotate without a window where every caller is rejected.
+API_KEY=generate-with-openssl-rand-hex-32
+
+# The upstream API this worker proxies to. Query params on requests to this
+# worker are forwarded to this URL unchanged.
+UPSTREAM_API_URL=https://api.example.com/search
+
+# Sent upstream as "Authorization: Bearer <value>". If your upstream uses a
+# different header/scheme, edit the one line in src/index.ts that builds this
+# header instead of adding config for every possible auth style.
+UPSTREAM_API_KEY=your-upstream-providers-api-key

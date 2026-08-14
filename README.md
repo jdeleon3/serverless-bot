@@ -6,9 +6,10 @@ Full design and rationale: [`docs/DESIGN.md`](docs/DESIGN.md).
 
 ## Status
 
-- ✅ `packages/core` — Telegram webhook + admin-allowlist auth, env validation, response helpers.
+- ✅ `packages/core` — Telegram webhook + admin-allowlist auth, API-key auth, env validation, response helpers.
 - ✅ `templates/bot-telegram` — Telegram feedback inbox, verified end-to-end against local D1 + `wrangler dev`.
-- ⏳ `templates/cms-github`, `templates/proxy-api` — not yet built.
+- ✅ `templates/proxy-api` — API-key-gated upstream proxy, verified end-to-end (auth rejection, query forwarding, key rotation) against a real upstream.
+- ⏳ `templates/cms-github` (and `core`'s `github-oauth` module) — not yet built.
 - ⏳ `packages/cli` (`create-serverless-bot`) — not yet built.
 
 ## Layout
@@ -16,6 +17,7 @@ Full design and rationale: [`docs/DESIGN.md`](docs/DESIGN.md).
 ```
 packages/core/          @serverless-bot/core — shared auth middleware, env validation
 templates/bot-telegram/ Telegram feedback bot (see its README for setup)
+templates/proxy-api/    API-key-gated upstream proxy (see its README for setup)
 docs/DESIGN.md           architecture, decisions, non-goals
 ```
 

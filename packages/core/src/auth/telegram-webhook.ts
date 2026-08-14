@@ -1,20 +1,7 @@
 import type { MiddlewareHandler } from "hono";
+import { timingSafeEqual } from "../util/timing-safe-equal.js";
 
 const SECRET_HEADER = "X-Telegram-Bot-Api-Secret-Token";
-
-/**
- * Telegram calls the webhook secret a "secret token", not an HMAC signature —
- * it's sent back verbatim on every request, so comparison must be constant-time
- * to avoid leaking the secret one byte at a time via response-time side channels.
- */
-function timingSafeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return diff === 0;
-}
 
 export interface TelegramWebhookAuthOptions {
   /** Env binding name holding the secret configured via setWebhook's secret_token. Defaults to TELEGRAM_WEBHOOK_SECRET. */

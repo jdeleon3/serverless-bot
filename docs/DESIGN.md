@@ -1,6 +1,6 @@
 # serverless.bot — Cloudflare Workers + D1 Starter Boilerplate
 
-Status: architecture approved 2026-08-14. Build order: `core` + `bot-telegram` first; `cms-github` and `proxy-api` follow once both are verified.
+Status: architecture approved 2026-08-14. `core` + `bot-telegram` built and verified. `core`'s `api-key` module + `proxy-api` built and verified. `cms-github` (and `core`'s `github-oauth` module) remain.
 
 ## Context
 
@@ -32,11 +32,13 @@ serverless.bot/
           telegram-webhook.ts   # validates X-Telegram-Bot-Api-Secret-Token (constant-time compare)
           telegram-admin.ts     # allowlist check against ADMIN_TELEGRAM_IDS (comma-separated, multi-admin)
           github-oauth.ts       # OAuth code exchange + signed session cookie (HMAC via SESSION_SECRET) — added when cms-github is built
-          api-key.ts            # header-based API key check, supports comma-separated key rotation — added when proxy-api is built
+          api-key.ts            # header-based API key check, supports comma-separated key rotation
         env/
           define-env.ts         # zod schema wrapper — validates required bindings/secrets at request start, fails fast with a clear error instead of an undefined deep in a handler
         http/
           responses.ts          # small json()/error() helpers
+        util/
+          timing-safe-equal.ts  # shared constant-time string compare, used by telegram-webhook and api-key
       package.json
     cli/                      # create-serverless-bot — built after templates are verified
       src/
@@ -59,7 +61,7 @@ serverless.bot/
       wrangler.toml
       .dev.vars.example        # GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, SESSION_SECRET
       README.md
-    proxy-api/                 # not yet built
+    proxy-api/
       src/index.ts             # Hono app: GET / proxies to UPSTREAM_API_URL, gated by api-key middleware
       wrangler.toml
       .dev.vars.example        # API_KEY (caller-facing), UPSTREAM_API_URL, UPSTREAM_API_KEY
@@ -82,9 +84,10 @@ serverless.bot/
 
 ## Verification
 
-- `core` typechecks clean (`tsc --noEmit`) and `bot-telegram` builds against it via the local workspace link.
-- `wrangler dev` against `bot-telegram`: `/health` responds, `/webhook` rejects a request missing the `X-Telegram-Bot-Api-Secret-Token` header, and the D1 migration applies cleanly.
-- Once verified, repeat the same pattern for `cms-github` (OAuth flow round-trips a signed session cookie against a throwaway GitHub OAuth App) and `proxy-api` (simplest — good CLI scaffold smoke test once the CLI is built).
+- `core` typechecks clean (`tsc --noEmit`) and each template builds against it via the local workspace link. ✅
+- `wrangler dev` against `bot-telegram`: `/health` responds, `/webhook` rejects a request missing the `X-Telegram-Bot-Api-Secret-Token` header, and the D1 migration applies cleanly. ✅
+- `wrangler dev` against `proxy-api`: `/health` responds, `/` rejects a missing/wrong `X-API-Key`, a valid key forwards the query string to a real upstream (tested against `httpbin.org`) with `UPSTREAM_API_KEY` attached as `Authorization: Bearer`, and the caller's own key never reaches the upstream. Comma-separated key rotation confirmed — both an old and new key validate simultaneously. ✅
+- Still open: `cms-github` — OAuth flow round-trips a signed session cookie against a throwaway GitHub OAuth App.
 - `--deploy` flag (CLI, later): dry-run against a scratch Cloudflare account before trusting it against anything real, since it calls `wrangler deploy` and `wrangler secret put` directly.
 
 ## Preset feature scope (bot-telegram v1)
@@ -96,3 +99,11 @@ Matches the reference bot's core loop — inbound message → admin review → r
 - `callback_query` from an admin (checked via `telegram-admin` allowlist): update the row's `status`, `answerCallbackQuery` to acknowledge, edit the admin's message to reflect the new status.
 - `GET /health`: unauthenticated liveness check, used for the `wrangler dev` smoke test.
 - `resolved_reply_url` stays in the schema for the deferred "attach a link on resolve" feature — not written by v1 code.
+
+## Preset feature scope (proxy-api v1)
+
+Generalizes the reference proxy beyond one hardcoded provider (Serper.dev) to any keyed JSON upstream:
+
+- `GET /`: gated by `apiKeyAuth` (caller header, default `X-API-Key`, comma-separated `API_KEY` env for rotation); forwards the request's query string unchanged to `UPSTREAM_API_URL` with `Authorization: Bearer <UPSTREAM_API_KEY>` attached, returning the upstream response body and status as-is.
+- `GET /health`: unauthenticated liveness check.
+- No D1, no caching, no rate limiting — one upstream per deployed worker. If the upstream needs a different auth header/scheme than bearer, that's a one-line edit in `src/index.ts`, not a config option — not worth the abstraction for a single call site.
