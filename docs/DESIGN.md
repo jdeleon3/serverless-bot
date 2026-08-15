@@ -1,6 +1,6 @@
 # serverless.bot — Cloudflare Workers + D1 Starter Boilerplate
 
-Status: architecture approved 2026-08-14. All three v1 presets built and verified: `bot-telegram`, `proxy-api`, `cms-github`. Remaining: `packages/cli` (`create-serverless-bot`).
+Status: v1 complete 2026-08-15. All three presets (`bot-telegram`, `proxy-api`, `cms-github`) and `packages/cli` (`create-serverless-bot`) built and verified. Not verified: `wrangler d1 create` and `--deploy` against a real Cloudflare account — this environment has no Cloudflare auth (see Verification).
 
 ## Context
 
@@ -42,13 +42,15 @@ serverless.bot/
           timing-safe-equal.ts  # shared constant-time string compare, used by telegram-webhook, api-key, and github-oauth's state/session checks
           base64url.ts          # session cookie payload encoding, Workers-native btoa/atob
       package.json
-    cli/                      # create-serverless-bot — built after templates are verified
+    cli/                      # create-serverless-bot. Plain ESM JS, no build step — no Workers-specific typing needs here, so a TS compile step would be pure overhead.
       src/
-        index.ts                # entry point, arg parsing
-        prompts.ts               # @clack/prompts flow: pick preset, project name, collect secret values
-        scaffold.ts               # copy templates/<preset> -> ./<project-name>, string-replace project name
-        wrangler-setup.ts          # `wrangler d1 create`, inject database_id into wrangler.toml, `wrangler d1 migrations apply --local`, write .dev.vars
-        deploy.ts                   # --deploy flag: `wrangler deploy` + loop `wrangler secret put` for each collected secret
+        index.js                 # entry point, arg parsing, orchestrates the rest
+        prompts.js                # @clack/prompts flow: pick preset, project name, collect secret values
+        scaffold.js                # copy templates/<preset> -> ./<project-name>; vendors packages/core/src into <project>/src/core (core isn't published — see below) and rewrites the import, package.json name, and wrangler.toml name accordingly; also makes tsconfig.json's "extends" self-contained (see Verification — this was a real bug)
+        wrangler-setup.js           # `wrangler d1 create`, inject database_id into wrangler.toml, `wrangler d1 migrations apply --local`
+        deploy.js                    # --deploy flag: `wrangler secret put` per collected secret, then `wrangler deploy`, parses the deployed *.workers.dev URL
+        exec.js                       # spawnSync wrapper — shell:true on Windows, npm.cmd/npx.cmd fail with EINVAL otherwise (see Verification)
+        next-steps.js                  # preset-specific post-deploy instructions (setWebhook curl, GitHub OAuth callback reminder, etc.)
       package.json
   templates/
     bot-telegram/
@@ -82,7 +84,7 @@ serverless.bot/
 - No hosted dashboard/SaaS layer — pure local scaffolding tool.
 - Cloudflare-only, no multi-cloud abstraction.
 - No generated test suites per template beyond a `wrangler dev` smoke check.
-- `@serverless-bot/core` consumed via workspace linking during development; publishing to npm with a pinned semver is a prerequisite before templates can be used standalone outside the monorepo.
+- `@serverless-bot/core` is vendored into each scaffolded project by the CLI (copied to `<project>/src/core/`) rather than depended on as an npm package — this superseded the originally-planned "publish to npm first" approach. Inside this monorepo, templates still consume it via workspace linking (`"@serverless-bot/core": "*"`).
 
 ## Verification
 
@@ -90,7 +92,11 @@ serverless.bot/
 - `wrangler dev` against `bot-telegram`: `/health` responds, `/webhook` rejects a request missing the `X-Telegram-Bot-Api-Secret-Token` header, and the D1 migration applies cleanly. ✅
 - `wrangler dev` against `proxy-api`: `/health` responds, `/` rejects a missing/wrong `X-API-Key`, a valid key forwards the query string to a real upstream (tested against `httpbin.org`) with `UPSTREAM_API_KEY` attached as `Authorization: Bearer`, and the caller's own key never reaches the upstream. Comma-separated key rotation confirmed — both an old and new key validate simultaneously. ✅
 - `wrangler dev` against `cms-github`: `/health` responds; `/auth/github/login` redirects to GitHub with the correct `client_id`/`redirect_uri`/`state` and sets the CSRF state cookie; `/auth/github/callback` rejects a missing or mismatched state with 400. `requireGithubSession`'s full decision matrix verified — no cookie, a garbage cookie, and an expired-but-correctly-signed cookie all redirect to login (no crash on malformed input); a validly-signed session for a login *not* on `ADMIN_GITHUB_LOGINS` gets 403; an allowlisted login gets through. Content CRUD verified end-to-end: draft creation, drafts invisible on the public `/api/content/:slug` route, publish via partial `PUT`, published content visible publicly, duplicate-slug 409, delete + idempotent re-delete 404. ✅ **Not verified**: the actual GitHub consent-screen + code exchange, since that requires a real OAuth App and a browser login — everything downstream of a successful callback was tested by minting a session cookie with the same HMAC scheme the worker itself uses, isolating our code from GitHub's actual availability/behavior. Recommend a manual once-over against a real GitHub OAuth App before relying on this in production.
-- `--deploy` flag (CLI, later): dry-run against a scratch Cloudflare account before trusting it against anything real, since it calls `wrangler deploy` and `wrangler secret put` directly.
+- CLI (`create-serverless-bot`) scaffolded all three presets and ran `npm install` successfully; typechecked clean standalone (outside the monorepo, own `tsconfig.json`/`tsconfig.base.json` copy, no workspace context). Full request-level `wrangler dev` smoke test on the scaffolded, vendored output for `proxy-api` and `bot-telegram` — identical behavior to the monorepo originals (auth rejection, D1 writes, upstream forwarding). **Not verified**: `wrangler d1 create` and `--deploy`, since both require a real Cloudflare account (`wrangler login`) that isn't available in this environment (confirmed via `wrangler whoami`: not authenticated). Recommend a manual run of `--deploy` against a scratch Cloudflare account before trusting it against anything real.
+- Three real bugs were caught and fixed during CLI verification, not hypothesized in advance:
+  1. **Stale `@cloudflare/workers-types` range.** `^4.20241004.0` conflicted with `wrangler@^4.0.0`'s current resolution (4.123.0), which peer-wants `^5.x`. A workspace-root `npm install` masked it; a fresh standalone `npm install` (what every real user of the CLI's output does) hit it immediately. Fixed by bumping to `^5.0.0` in `core` and all three templates.
+  2. **`spawnSync("npm.cmd", ...)` → `EINVAL` on Windows.** Direct `.cmd` invocation without a shell is unreliable on Windows; fixed with `shell: true` in `exec.js` instead of manually appending `.cmd`.
+  3. **Scaffolded `tsconfig.json` pointed outside the project.** Templates' `"extends": "../../tsconfig.base.json"` only resolves inside this monorepo; outside it, `tsc` silently fell back to ES5-with-no-lib defaults on the missing file instead of erroring, cascading into hundreds of unrelated-looking type errors. Fixed by copying `tsconfig.base.json` into the scaffolded project and rewriting `extends` to a local relative path.
 
 ## Preset feature scope (bot-telegram v1)
 
