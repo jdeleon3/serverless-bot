@@ -1,6 +1,6 @@
 # serverless.bot — Cloudflare Workers + D1 Starter Boilerplate
 
-Status: architecture approved 2026-08-14. `core` + `bot-telegram` built and verified. `core`'s `api-key` module + `proxy-api` built and verified. `cms-github` (and `core`'s `github-oauth` module) remain.
+Status: architecture approved 2026-08-14. All three v1 presets built and verified: `bot-telegram`, `proxy-api`, `cms-github`. Remaining: `packages/cli` (`create-serverless-bot`).
 
 ## Context
 
@@ -31,14 +31,16 @@ serverless.bot/
         auth/
           telegram-webhook.ts   # validates X-Telegram-Bot-Api-Secret-Token (constant-time compare)
           telegram-admin.ts     # allowlist check against ADMIN_TELEGRAM_IDS (comma-separated, multi-admin)
-          github-oauth.ts       # OAuth code exchange + signed session cookie (HMAC via SESSION_SECRET) — added when cms-github is built
+          github-oauth.ts       # login/callback handlers + requireGithubSession middleware — CSRF state cookie, signed session cookie (HMAC via SESSION_SECRET)
+          github-admin.ts       # allowlist check against ADMIN_GITHUB_LOGINS — separate from authentication, mirrors telegram-admin.ts
           api-key.ts            # header-based API key check, supports comma-separated key rotation
         env/
           define-env.ts         # zod schema wrapper — validates required bindings/secrets at request start, fails fast with a clear error instead of an undefined deep in a handler
         http/
           responses.ts          # small json()/error() helpers
         util/
-          timing-safe-equal.ts  # shared constant-time string compare, used by telegram-webhook and api-key
+          timing-safe-equal.ts  # shared constant-time string compare, used by telegram-webhook, api-key, and github-oauth's state/session checks
+          base64url.ts          # session cookie payload encoding, Workers-native btoa/atob
       package.json
     cli/                      # create-serverless-bot — built after templates are verified
       src/
@@ -55,11 +57,11 @@ serverless.bot/
       wrangler.toml
       .dev.vars.example        # TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, ADMIN_TELEGRAM_IDS
       README.md
-    cms-github/                # not yet built
-      src/index.ts             # Hono app: /auth/github/login, /auth/github/callback, /admin/* (session-protected), /api/content/:slug (public read)
+    cms-github/
+      src/index.ts             # Hono app: /auth/github/login, /auth/github/callback, /admin/* (session + allowlist protected), /api/content/:slug (public read)
       migrations/0001_init.sql # content(id, slug, title, body_md, status, updated_at) — no sessions table, stateless signed-cookie sessions instead
       wrangler.toml
-      .dev.vars.example        # GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, SESSION_SECRET
+      .dev.vars.example        # GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, SESSION_SECRET, ADMIN_GITHUB_LOGINS
       README.md
     proxy-api/
       src/index.ts             # Hono app: GET / proxies to UPSTREAM_API_URL, gated by api-key middleware
@@ -87,7 +89,7 @@ serverless.bot/
 - `core` typechecks clean (`tsc --noEmit`) and each template builds against it via the local workspace link. ✅
 - `wrangler dev` against `bot-telegram`: `/health` responds, `/webhook` rejects a request missing the `X-Telegram-Bot-Api-Secret-Token` header, and the D1 migration applies cleanly. ✅
 - `wrangler dev` against `proxy-api`: `/health` responds, `/` rejects a missing/wrong `X-API-Key`, a valid key forwards the query string to a real upstream (tested against `httpbin.org`) with `UPSTREAM_API_KEY` attached as `Authorization: Bearer`, and the caller's own key never reaches the upstream. Comma-separated key rotation confirmed — both an old and new key validate simultaneously. ✅
-- Still open: `cms-github` — OAuth flow round-trips a signed session cookie against a throwaway GitHub OAuth App.
+- `wrangler dev` against `cms-github`: `/health` responds; `/auth/github/login` redirects to GitHub with the correct `client_id`/`redirect_uri`/`state` and sets the CSRF state cookie; `/auth/github/callback` rejects a missing or mismatched state with 400. `requireGithubSession`'s full decision matrix verified — no cookie, a garbage cookie, and an expired-but-correctly-signed cookie all redirect to login (no crash on malformed input); a validly-signed session for a login *not* on `ADMIN_GITHUB_LOGINS` gets 403; an allowlisted login gets through. Content CRUD verified end-to-end: draft creation, drafts invisible on the public `/api/content/:slug` route, publish via partial `PUT`, published content visible publicly, duplicate-slug 409, delete + idempotent re-delete 404. ✅ **Not verified**: the actual GitHub consent-screen + code exchange, since that requires a real OAuth App and a browser login — everything downstream of a successful callback was tested by minting a session cookie with the same HMAC scheme the worker itself uses, isolating our code from GitHub's actual availability/behavior. Recommend a manual once-over against a real GitHub OAuth App before relying on this in production.
 - `--deploy` flag (CLI, later): dry-run against a scratch Cloudflare account before trusting it against anything real, since it calls `wrangler deploy` and `wrangler secret put` directly.
 
 ## Preset feature scope (bot-telegram v1)
@@ -107,3 +109,13 @@ Generalizes the reference proxy beyond one hardcoded provider (Serper.dev) to an
 - `GET /`: gated by `apiKeyAuth` (caller header, default `X-API-Key`, comma-separated `API_KEY` env for rotation); forwards the request's query string unchanged to `UPSTREAM_API_URL` with `Authorization: Bearer <UPSTREAM_API_KEY>` attached, returning the upstream response body and status as-is.
 - `GET /health`: unauthenticated liveness check.
 - No D1, no caching, no rate limiting — one upstream per deployed worker. If the upstream needs a different auth header/scheme than bearer, that's a one-line edit in `src/index.ts`, not a config option — not worth the abstraction for a single call site.
+
+## Preset feature scope (cms-github v1)
+
+Fixes the reference CMS's biggest gap directly: it never distinguished *authenticated* (any GitHub login) from *authorized* (should this login be able to edit content). This template adds `ADMIN_GITHUB_LOGINS` — an explicit allowlist, checked separately from the session cookie's validity, same pattern as `bot-telegram`'s `ADMIN_TELEGRAM_IDS`.
+
+- `GET /auth/github/login` → CSRF `state` cookie + redirect to GitHub's authorize screen.
+- `GET /auth/github/callback` → verifies `state`, exchanges the code, fetches the GitHub login, sets an HMAC-signed session cookie (`SESSION_SECRET`). Does not check the allowlist — any GitHub user can authenticate, establishing *who* they are.
+- `GET /admin/*` → `requireGithubSession` checks the session cookie **and** the allowlist; only an admin's requests reach the route handlers. JSON API, not an HTML dashboard, in v1: `GET /admin/whoami`, `GET/POST /admin/content`, `PUT/DELETE /admin/content/:slug`.
+- `GET /api/content/:slug` → public, no auth, only ever returns `status = 'published'` rows — drafts are invisible outside `/admin`.
+- Session is a signed cookie, not a server-side store — no `sessions` table, matching the original plan. Revoking one session early isn't possible without rotating `SESSION_SECRET` for everyone; acceptable for v1, documented as a known limitation in the template's README.
